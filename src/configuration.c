@@ -29,6 +29,7 @@ int cmd_maxclients_set = 0;
 int cmd_bind_set = 0;
 int cmd_hostname_set = 0;
 int cmd_xff_set = 0;
+int cmd_proxy_logo_set = 0;
 int cmd_r2h_token_set = 0;
 int cmd_buffer_pool_max_size_set = 0;
 int cmd_udp_rcvbuf_size_set = 0;
@@ -625,6 +626,12 @@ void parse_global_sec(char *line) {
     return;
   }
 
+  if (strcasecmp("proxy_logo", param) == 0 || strcasecmp("proxy-logo", param) == 0) {
+    if (set_if_not_cmd_override(cmd_proxy_logo_set, "proxy-logo"))
+      config.proxy_logo = parse_bool(value);
+    return;
+  }
+
   if (strcasecmp("status-page-path", param) == 0) {
     if (set_if_not_cmd_override(cmd_status_page_path_set, "status-page-path"))
       set_status_page_path_value(value);
@@ -1141,6 +1148,8 @@ void config_init(void) {
     config.udp_rcvbuf_size = 512 * 1024; /* 512KB default */
   if (!cmd_xff_set)
     config.xff = 0;
+  if (!cmd_proxy_logo_set)
+    config.proxy_logo = 0;
   if (!cmd_video_snapshot_set)
     config.video_snapshot = 0;
   if (!cmd_mcast_rejoin_interval_set)
@@ -1284,6 +1293,8 @@ void usage(FILE *f, char *progname) {
           "(default none)\n"
           "\t-X --xff             Enable X-Forwarded-For header recognize "
           "(default: off)\n"
+          "\t-L --proxy-logo       Rewrite tvg-logo through the local /http/ proxy "
+          "so clients never fetch the icon host directly (default: off)\n"
           "\t-T --r2h-token <token>   Authentication token for HTTP requests "
           "(default none)\n"
           "\t-i --upstream-interface <interface>  Default interface for all "
@@ -1384,6 +1395,7 @@ void parse_cmd_line(int argc, char *argv[]) {
                                     {"fcc-listen-port-range", required_argument, 0, 'P'},
                                     {"hostname", required_argument, 0, 'H'},
                                     {"xff", no_argument, 0, 'X'},
+                                    {"proxy-logo", no_argument, 0, 'L'},
                                     {"r2h-token", required_argument, 0, 'T'},
                                     {"upstream-interface", required_argument, 0, 'i'},
                                     {"upstream-interface-fcc", required_argument, 0, 'f'},
@@ -1513,6 +1525,11 @@ void parse_cmd_line(int argc, char *argv[]) {
       config.xff = 1;
       cmd_xff_set = 1;
       logger(LOG_INFO, "X-Forwarded-For header recognize enabled");
+      break;
+    case 'L':
+      config.proxy_logo = 1;
+      cmd_proxy_logo_set = 1;
+      logger(LOG_INFO, "tvg-logo will be rewritten through the local /http/ proxy");
       break;
     case 'T':
       safe_free_string(&config.r2h_token);

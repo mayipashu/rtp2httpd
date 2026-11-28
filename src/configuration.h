@@ -53,6 +53,7 @@ typedef struct {
   int maxclients;  /* Maximum concurrent client connections */
   char *hostname;  /* Server hostname for URL generation (NULL=auto) */
   int xff;         /* Enable X-Forwarded-For header recognize (0=no, 1=yes) */
+  int proxy_logo;  /* Rewrite tvg-logo through the local /http/ proxy (0=no, 1=yes) */
   char *r2h_token; /* Authentication token for HTTP requests (NULL=disabled) */
 
   /* Worker and performance settings */

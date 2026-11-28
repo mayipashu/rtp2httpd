@@ -837,6 +837,125 @@ static int is_url_recognizable(const char *url) {
 /* Check whether a line looks like a stream URL (scheme://... or an absolute
  * path). Used to accept additional URL lines that follow an #EXTINF entry
  * whose first URL was already consumed, without picking up stray text. */
+/* Rewrite every tvg-logo="<url>" in an EXTINF line to
+ * tvg-logo="{BASE_URL}http/<host>/<path>[?r2h-token=...]", i.e. route the icon
+ * through this server's own /http/ proxy.
+ *
+ * Why this exists: the player page is served over HTTPS. When an icon host
+ * answers with a redirect to plain HTTP, browsers drop the image as mixed
+ * content, and clients that do not follow redirects show no logo at all.
+ * Fetching through the local proxy keeps the request same-origin, and the
+ * server's own fetch (curl -L) follows the redirect itself.
+ *
+ * Lines that do not fit the buffer are left untouched.
+ */
+static void rewrite_tvg_logo_for_proxy(char *line) {
+  static const char attr[] = "tvg-logo=\"";
+  static const char *schemes[] = {"https://", "http://"};
+  char out[MAX_M3U_LINE];
+  char token_param[256];
+  const char *p;
+  size_t used = 0;
+  size_t attr_len = sizeof(attr) - 1;
+  size_t placeholder_len = strlen(M3U_BASE_URL_PLACEHOLDER);
+  size_t i;
+
+  if (!config.proxy_logo || !line || line[0] == '\0')
+    return;
+
+  /* Token goes on the proxied URL as well, so clients that never received the
+   * cookie (non-browser players) can still load icons. */
+  token_param[0] = '\0';
+  if (config.r2h_token != NULL && config.r2h_token[0] != '\0') {
+    char *encoded = http_url_encode(config.r2h_token);
+    if (encoded != NULL) {
+      snprintf(token_param, sizeof(token_param), "r2h-token=%s", encoded);
+      free(encoded);
+    }
+  }
+
+  p = line;
+  while (*p != '\0') {
+    const char *hit = strstr(p, attr);
+    const char *url;
+    const char *end;
+    const char *body = NULL;
+    const char *scan;
+    size_t scheme_len = 0;
+    size_t seg_len;
+    size_t body_len;
+    int has_query = 0;
+
+    if (hit == NULL)
+      break;
+
+    /* Copy everything up to and including the opening quote. */
+    seg_len = (size_t)(hit - p) + attr_len;
+    if (used + seg_len >= sizeof(out))
+      return;
+    memcpy(out + used, p, seg_len);
+    used += seg_len;
+
+    url = hit + attr_len;
+    end = strchr(url, '"');
+    if (end == NULL)
+      return;
+
+    for (i = 0; i < sizeof(schemes) / sizeof(schemes[0]); i++) {
+      size_t n = strlen(schemes[i]);
+      if (strncmp(url, schemes[i], n) == 0) {
+        body = url + n;
+        scheme_len = n;
+        break;
+      }
+    }
+
+    body_len = (size_t)(end - url) - scheme_len;
+
+    if (body == NULL) {
+      /* Not an absolute URL (relative, file://, already proxied): keep as-is. */
+      if (used + (size_t)(end - url) >= sizeof(out))
+        return;
+      memcpy(out + used, url, (size_t)(end - url));
+      used += (size_t)(end - url);
+      p = end;
+      continue;
+    }
+
+    for (scan = body; scan < end; scan++) {
+      if (*scan == '?') {
+        has_query = 1;
+        break;
+      }
+    }
+
+    /* {BASE_URL} + "http/" + host/path + optional token parameter */
+    if (used + placeholder_len + 5 + body_len + strlen(token_param) + 2 >= sizeof(out))
+      return;
+    memcpy(out + used, M3U_BASE_URL_PLACEHOLDER, placeholder_len);
+    used += placeholder_len;
+    memcpy(out + used, "http/", 5);
+    used += 5;
+    memcpy(out + used, body, body_len);
+    used += body_len;
+    if (token_param[0] != '\0') {
+      out[used++] = has_query ? '&' : '?';
+      memcpy(out + used, token_param, strlen(token_param));
+      used += strlen(token_param);
+    }
+
+    p = end;
+  }
+
+  if (used + strlen(p) >= sizeof(out))
+    return;
+  memcpy(out + used, p, strlen(p));
+  used += strlen(p);
+  out[used] = '\0';
+
+  memcpy(line, out, used + 1);
+}
+
 static int m3u_line_looks_like_url(const char *line) {
   if (line[0] == '/') {
     return 1;
@@ -1245,6 +1364,9 @@ int m3u_parse_and_create_services(const char *content, const char *source_url) {
        * after we know the unique service name */
       strncpy(transformed_line, line, sizeof(transformed_line) - 1);
       transformed_line[sizeof(transformed_line) - 1] = '\0';
+
+      /* Route icons through our own /http/ proxy (opt-in via --proxy-logo). */
+      rewrite_tvg_logo_for_proxy(transformed_line);
 
       in_entry = 1;
       entry_has_url = 0;
