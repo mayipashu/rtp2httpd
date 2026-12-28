@@ -343,7 +343,12 @@ function PlayerPage() {
         } catch {
           // Ignore cross-origin or detached frames.
         }
-        if (text) showToast(text.slice(0, 300), "error");
+        if (text) {
+          showToast(text.slice(0, 300), "error");
+          // Clear the failure document so a later successful download cannot
+          // surface this stale text again.
+          activeFrame.src = "about:blank";
+        }
       };
       activeFrame.addEventListener("load", onFrameLoad);
       window.setTimeout(() => activeFrame.removeEventListener("load", onFrameLoad), 60000);
