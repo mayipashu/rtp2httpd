@@ -57,6 +57,7 @@ set(COMMON_SOURCES
   src/stun.c
   src/snapshot.c
   src/download.c
+  src/download_mp4.c
   src/timezone.c
   src/status.c
   src/connection.c
