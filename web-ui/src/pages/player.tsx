@@ -312,33 +312,13 @@ function PlayerPage() {
         return;
       }
 
-      // Submit the media URL in a form body rather than a long query string:
-      // catch-up URLs with Chinese channel names and auth tokens can exceed the
-      // server's request-line buffer when nested inside another URL.
-      const parsed = new URL(link.url);
-      const form = document.createElement("form");
-      form.method = "POST";
-      form.action = `${parsed.origin}${parsed.pathname}`;
-      form.style.display = "none";
+      // Navigate to the download URL instead of POSTing a form: Android
+      // WebView-based browsers invoke DownloadListener and re-fetch the
+      // attachment URL with GET, so the parameters must be in the URL.  All
+      // request parameters (url/duration/filename/token) are carried in the
+      // query string built by getProgramDownloadLink.
+      window.location.assign(link.url);
 
-      const token = parsed.searchParams.get("r2h-token");
-      if (token) {
-        form.action += `?r2h-token=${encodeURIComponent(token)}`;
-      }
-
-      for (const name of ["url", "duration", "filename"]) {
-        const value = parsed.searchParams.get(name);
-        if (value === null) continue;
-        const input = document.createElement("input");
-        input.type = "hidden";
-        input.name = name;
-        input.value = value;
-        form.appendChild(input);
-      }
-
-      document.body.appendChild(form);
-      form.submit();
-      window.setTimeout(() => form.remove(), 1000);
       showToast(t("downloadStarted"));
     },
     [activeSourceIndex, currentChannel, downloadAvailable, showToast, t],
