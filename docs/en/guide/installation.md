@@ -228,6 +228,38 @@ cmake --build build -j$(getconf _NPROCESSORS_ONLN)
 sudo cmake --install build
 ```
 
+### Built-in FFmpeg (single-binary deployment)
+
+By default, replay MP4 downloads invoke an external `ffmpeg`. To deploy only one `rtp2httpd` executable, link FFmpeg static libraries into `rtp2httpd`: build a minimal static FFmpeg, then reconfigure rtp2httpd with `ENABLE_FFMPEG`.
+
+The example below cross-compiles for aarch64 musl (drop the cross-compilation options for a native build, and add `--disable-x86asm` when needed):
+
+```bash
+git clone --branch n7.0.2 --depth 1 https://github.com/FFmpeg/FFmpeg.git
+cd FFmpeg
+./configure --prefix=/opt/ffmpeg-aarch64-musl \
+  --target-os=linux --arch=aarch64 --enable-cross-compile \
+  --cross-prefix=/opt/aarch64-linux-musl-cross/bin/aarch64-linux-musl- \
+  --disable-asm --disable-everything \
+  --enable-network --enable-protocol=http,file,tcp \
+  --enable-demuxer=hls,mpegts \
+  --enable-decoder=mp2,aac,mp3,ac3,h264 \
+  --enable-encoder=aac --enable-parser=h264,aac,mp3 \
+  --enable-bsf=extract_extradata --enable-muxer=mp4 --enable-swresample \
+  --enable-pic --enable-static --disable-shared \
+  --disable-programs --disable-doc --disable-debug --disable-autodetect \
+  --disable-avfilter --disable-avdevice --disable-postproc --disable-swscale \
+  --disable-iconv --disable-zlib --disable-bzlib --disable-lzma --disable-sdl2
+make -j$(nproc)
+make install
+cd ..
+
+cmake -B build -DENABLE_FFMPEG=ON -DFFMPEG_ROOT=/opt/ffmpeg-aarch64-musl
+cmake --build build
+```
+
+When enabled, downloads use the built-in FFmpeg and no external `ffmpeg` executable is required; `ffmpeg-path` is ignored. Without the option, the existing external FFmpeg mode is unchanged.
+
 ## Next Steps
 
 - [Quick Start](/en/guide/quick-start): OpenWrt quick configuration guide

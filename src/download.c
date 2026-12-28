@@ -1,5 +1,6 @@
 #include "download.h"
 #include "download_mp4.h"
+#include "download_av.h"
 #include "configuration.h"
 #include "http.h"
 #include "utils.h"
@@ -75,6 +76,9 @@ static int download_write_all(int fd, const void *data, size_t len) {
 }
 
 int download_ffmpeg_available(void) {
+#ifdef ENABLE_FFMPEG
+  return 1;
+#else
   const char *path = (config.ffmpeg_path && config.ffmpeg_path[0]) ? config.ffmpeg_path : "ffmpeg";
 
   if (strchr(path, '/'))
@@ -102,6 +106,7 @@ int download_ffmpeg_available(void) {
 
   free(copy);
   return found;
+#endif
 }
 
 static bool download_url_has_token(const char *url) { return url && strcasestr(url, "r2h-token=") != NULL; }
@@ -318,7 +323,8 @@ static int download_mp4_write_cb(void *ctx, const uint8_t *data, size_t len) {
  * written only after FFmpeg produces its first byte, so an unreachable or
  * empty source yields a real HTTP error instead of a zero-byte 200 file. */
 static void download_child_exec(int client_fd, const char *headers, size_t headers_len,
-                                const char *const argv[], long duration_seconds) {
+                                const char *const argv[], long duration_seconds, const char *input_url,
+                                int local_input) {
   int out_pipe[2];
   int err_pipe[2];
   int err_fd;
@@ -360,8 +366,17 @@ static void download_child_exec(int client_fd, const char *headers, size_t heade
 
     download_close_fds_except(keep, 2);
 
+#ifdef ENABLE_FFMPEG
+    (void)argv;
+    if (download_av_run(input_url, local_input, duration_seconds) != 0)
+      _exit(1);
+    _exit(0);
+#else
+    (void)input_url;
+    (void)local_input;
     execvp(argv[0], (char *const *)(uintptr_t)argv);
     _exit(127);
+#endif
   }
 
   close(out_pipe[1]);
@@ -462,7 +477,8 @@ static void download_child_exec(int client_fd, const char *headers, size_t heade
   while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
   }
 
-  if (headers_sent && source_eof && mp4 && download_mp4_finish(mp4) == 0)
+  if (headers_sent && source_eof && mp4 && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+      download_mp4_finish(mp4) == 0)
     (void)download_write_all(client_fd, "0\r\n\r\n", 5);
 
   if (!headers_sent) {
@@ -668,7 +684,7 @@ int handle_download_request(connection_t *c) {
     if (grandchild > 0)
       _exit(0);
 
-    download_child_exec(c->fd, headers, (size_t)headers_len, argv, duration);
+    download_child_exec(c->fd, headers, (size_t)headers_len, argv, duration, input_url, local_input);
     _exit(127);
   }
 
