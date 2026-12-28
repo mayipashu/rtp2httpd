@@ -232,23 +232,38 @@ static int download_parse_duration(const char *value, long *seconds) {
 #define DOWNLOAD_STREAM_IDLE_TIMEOUT_MS 30000
 
 static void download_write_error(int fd, int status, const char *reason, const char *detail) {
-  char head[256];
+  char head[320];
   char body[512];
   int n;
+  int body_len;
+
+  n = snprintf(body, sizeof(body), "Download failed: %s\n", detail);
+  body_len = n > 0 ? n : 0;
 
   n = snprintf(head, sizeof(head),
                "HTTP/1.1 %d %s\r\n"
                "Content-Type: text/plain; charset=utf-8\r\n"
+               "Content-Length: %d\r\n"
                "Cache-Control: no-store\r\n"
                "Connection: close\r\n"
                "\r\n",
-               status, reason);
+               status, reason, body_len);
   if (n > 0)
     (void)download_write_all(fd, head, (size_t)n);
+  if (body_len > 0)
+    (void)download_write_all(fd, body, (size_t)body_len);
+}
 
-  n = snprintf(body, sizeof(body), "Download failed: %s\n", detail);
-  if (n > 0)
-    (void)download_write_all(fd, body, (size_t)n);
+/* Write one HTTP/1.1 chunk: hex length, data, CRLF. */
+static int download_write_chunk(int fd, const void *data, size_t len) {
+  char size_line[32];
+  int n = snprintf(size_line, sizeof(size_line), "%zx\r\n", len);
+
+  if (n <= 0 || download_write_all(fd, size_line, (size_t)n) != 0)
+    return -1;
+  if (download_write_all(fd, data, len) != 0)
+    return -1;
+  return download_write_all(fd, "\r\n", 2);
 }
 
 /* Extract the last non-empty line of FFmpeg's stderr, drop control
@@ -287,19 +302,187 @@ static void download_stderr_last_line(const char *buf, char *out, size_t out_siz
   out[n] = '\0';
 }
 
+#define DOWNLOAD_INIT_MAX 32768
+
+static uint32_t download_be32(const uint8_t *p) {
+  return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint64_t download_be64(const uint8_t *p) {
+  return ((uint64_t)download_be32(p) << 32) | (uint64_t)download_be32(p + 4);
+}
+
+static void download_put_be32(uint8_t *p, uint32_t v) {
+  p[0] = (uint8_t)(v >> 24);
+  p[1] = (uint8_t)(v >> 16);
+  p[2] = (uint8_t)(v >> 8);
+  p[3] = (uint8_t)v;
+}
+
+static void download_put_be64(uint8_t *p, uint64_t v) {
+  download_put_be32(p, (uint32_t)(v >> 32));
+  download_put_be32(p + 4, (uint32_t)v);
+}
+
+/* The fragmented MP4 from FFmpeg has an empty moov with zero durations, so
+ * players show a 0:00 progress bar and refuse to seek.  Patch the movie and
+ * track durations to the programme length requested by the client. */
+static void download_patch_mp4_boxes(uint8_t *data, size_t start, size_t end, long seconds,
+                                     uint32_t *movie_timescale, int depth) {
+  size_t off = start;
+
+  if (seconds <= 0 || depth > 4)
+    return;
+
+  while (off + 8 <= end) {
+    uint64_t box_size = download_be32(data + off);
+    size_t header = 8;
+
+    if (box_size == 1) {
+      if (off + 16 > end)
+        break;
+      box_size = download_be64(data + off + 8);
+      header = 16;
+    } else if (box_size == 0) {
+      box_size = end - off;
+    }
+    if (box_size < header || box_size > end - off)
+      break;
+
+    if (memcmp(data + off + 4, "mvhd", 4) == 0 && box_size >= header + 20) {
+      uint8_t *p = data + off + header;
+      if (p[0] == 0) {
+        uint32_t ts = download_be32(p + 12);
+        uint64_t dur = (uint64_t)ts * (uint64_t)seconds;
+        if (ts != 0) {
+          if (movie_timescale)
+            *movie_timescale = ts;
+          download_put_be32(p + 16, dur > UINT32_MAX ? UINT32_MAX : (uint32_t)dur);
+        }
+      } else if (p[0] == 1 && box_size >= header + 32) {
+        uint32_t ts = download_be32(p + 20);
+        if (ts != 0) {
+          if (movie_timescale)
+            *movie_timescale = ts;
+          download_put_be64(p + 24, (uint64_t)ts * (uint64_t)seconds);
+        }
+      }
+    } else if (memcmp(data + off + 4, "tkhd", 4) == 0 && movie_timescale && *movie_timescale != 0) {
+      uint8_t *p = data + off + header;
+      uint64_t dur = (uint64_t)*movie_timescale * (uint64_t)seconds;
+      if (p[0] == 0 && box_size >= header + 24)
+        download_put_be32(p + 20, dur > UINT32_MAX ? UINT32_MAX : (uint32_t)dur);
+      else if (p[0] == 1 && box_size >= header + 36)
+        download_put_be64(p + 28, dur);
+    } else if (memcmp(data + off + 4, "mdhd", 4) == 0) {
+      uint8_t *p = data + off + header;
+      if (p[0] == 0 && box_size >= header + 20) {
+        uint32_t ts = download_be32(p + 12);
+        uint64_t dur = (uint64_t)ts * (uint64_t)seconds;
+        if (ts != 0)
+          download_put_be32(p + 16, dur > UINT32_MAX ? UINT32_MAX : (uint32_t)dur);
+      } else if (p[0] == 1 && box_size >= header + 32) {
+        uint32_t ts = download_be32(p + 20);
+        if (ts != 0)
+          download_put_be64(p + 24, (uint64_t)ts * (uint64_t)seconds);
+      }
+    } else if (memcmp(data + off + 4, "mehd", 4) == 0) {
+      uint8_t *p = data + off + header;
+      uint64_t dur = (uint64_t)(movie_timescale && *movie_timescale ? *movie_timescale : 1000) * (uint64_t)seconds;
+      if (p[0] == 0 && box_size >= header + 8)
+        download_put_be32(p + 4, dur > UINT32_MAX ? UINT32_MAX : (uint32_t)dur);
+      else if (p[0] == 1 && box_size >= header + 12)
+        download_put_be64(p + 4, dur);
+    } else if (memcmp(data + off + 4, "moov", 4) == 0 || memcmp(data + off + 4, "trak", 4) == 0 ||
+               memcmp(data + off + 4, "mdia", 4) == 0) {
+      download_patch_mp4_boxes(data, off + header, off + (size_t)box_size, seconds, movie_timescale, depth + 1);
+    }
+
+    off += (size_t)box_size;
+  }
+}
+
+/* 1: complete moov follows ftyp, 0: need more bytes, -1: no moov at start. */
+static int download_mp4_moov_state(const uint8_t *buf, size_t len) {
+  size_t off = 0;
+
+  while (off + 8 <= len) {
+    uint64_t box_size = download_be32(buf + off);
+    size_t header = 8;
+
+    if (box_size == 1) {
+      if (off + 16 > len)
+        return 0;
+      box_size = download_be64(buf + off + 8);
+      header = 16;
+    } else if (box_size == 0) {
+      return 0;
+    }
+    if (box_size < header)
+      return -1;
+
+    if (memcmp(buf + off + 4, "moov", 4) == 0)
+      return box_size > len - off ? 0 : 1;
+    if (memcmp(buf + off + 4, "mdat", 4) == 0 || memcmp(buf + off + 4, "moof", 4) == 0)
+      return -1;
+    if (box_size > len - off)
+      return 0;
+    off += (size_t)box_size;
+  }
+  return 0;
+}
+
+static void download_patch_moov_duration(uint8_t *buf, size_t len, long seconds) {
+  size_t off = 0;
+
+  while (off + 8 <= len) {
+    uint64_t box_size = download_be32(buf + off);
+    size_t header = 8;
+
+    if (box_size == 1) {
+      if (off + 16 > len)
+        return;
+      box_size = download_be64(buf + off + 8);
+      header = 16;
+    } else if (box_size == 0) {
+      box_size = len - off;
+    }
+    if (box_size < header || box_size > len - off)
+      return;
+
+    if (memcmp(buf + off + 4, "moov", 4) == 0) {
+      uint32_t movie_timescale = 0;
+      download_patch_mp4_boxes(buf, off + header, off + (size_t)box_size, seconds, &movie_timescale, 0);
+      return;
+    }
+    off += (size_t)box_size;
+  }
+}
+
+static void download_kill_child(pid_t pid) {
+  kill(pid, SIGKILL);
+  while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+  }
+}
+
 /* Relay FFmpeg's MP4 output to the client socket.  The response headers are
  * written only after FFmpeg produces its first byte, so an unreachable or
  * empty source yields a real HTTP error instead of a zero-byte 200 file. */
-static void download_child_exec(int client_fd, const char *headers, size_t headers_len, const char *const argv[]) {
+static void download_child_exec(int client_fd, const char *headers, size_t headers_len,
+                                const char *const argv[], long duration_seconds) {
   int out_pipe[2];
   int err_pipe[2];
   int err_fd;
   pid_t ff_pid;
   int status = 0;
   int headers_sent = 0;
+  int source_eof = 0;
+  int init_done = 0;
   char errbuf[DOWNLOAD_STDERR_MAX];
   size_t errlen = 0;
   char buf[65536];
+  unsigned char init_buf[DOWNLOAD_INIT_MAX];
+  size_t init_len = 0;
   char detail[300];
 
   if (pipe(out_pipe) != 0)
@@ -373,9 +556,7 @@ static void download_child_exec(int client_fd, const char *headers, size_t heade
       break;
     }
     if (pr == 0) {
-      kill(ff_pid, SIGKILL);
-      while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
-      }
+      download_kill_child(ff_pid);
       if (!headers_sent)
         download_write_error(client_fd, 504, "Gateway Timeout", "timed out waiting for media data from the source");
       _exit(0);
@@ -405,22 +586,41 @@ static void download_child_exec(int client_fd, const char *headers, size_t heade
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
       ssize_t n = read(out_pipe[0], buf, sizeof(buf));
       if (n > 0) {
-        if (!headers_sent) {
-          if (download_write_all(client_fd, headers, headers_len) != 0) {
-            kill(ff_pid, SIGKILL);
-            while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
+        if (!init_done) {
+          size_t copy = (size_t)n;
+          int moov_state;
+
+          if (copy > sizeof(init_buf) - init_len)
+            copy = sizeof(init_buf) - init_len;
+          memcpy(init_buf + init_len, buf, copy);
+          init_len += copy;
+
+          moov_state = download_mp4_moov_state(init_buf, init_len);
+          if (moov_state == 1)
+            download_patch_moov_duration(init_buf, init_len, duration_seconds);
+
+          if (moov_state != 0 || init_len == sizeof(init_buf)) {
+            if (download_write_all(client_fd, headers, headers_len) != 0) {
+              download_kill_child(ff_pid);
+              _exit(0);
             }
-            _exit(0);
+            headers_sent = 1;
+            if (download_write_chunk(client_fd, init_buf, init_len) != 0) {
+              download_kill_child(ff_pid);
+              _exit(0);
+            }
+            init_done = 1;
+            if (copy < (size_t)n && download_write_chunk(client_fd, buf + copy, (size_t)n - copy) != 0) {
+              download_kill_child(ff_pid);
+              _exit(0);
+            }
           }
-          headers_sent = 1;
-        }
-        if (download_write_all(client_fd, buf, (size_t)n) != 0) {
-          kill(ff_pid, SIGKILL);
-          while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
-          }
+        } else if (download_write_chunk(client_fd, buf, (size_t)n) != 0) {
+          download_kill_child(ff_pid);
           _exit(0);
         }
       } else if (n == 0) {
+        source_eof = 1;
         break;
       }
     }
@@ -431,6 +631,9 @@ static void download_child_exec(int client_fd, const char *headers, size_t heade
     close(err_fd);
   while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
   }
+
+  if (headers_sent && source_eof)
+    (void)download_write_all(client_fd, "0\r\n\r\n", 5);
 
   if (!headers_sent) {
     errbuf[errlen] = '\0';
@@ -560,6 +763,7 @@ int handle_download_request(connection_t *c) {
                          "Content-Type: video/mp4\r\n"
                          "%s"
                          "Cache-Control: no-store\r\n"
+                         "Transfer-Encoding: chunked\r\n"
                          "Connection: close\r\n"
                          "\r\n",
                          disposition);
@@ -634,7 +838,7 @@ int handle_download_request(connection_t *c) {
     if (grandchild > 0)
       _exit(0);
 
-    download_child_exec(c->fd, headers, (size_t)headers_len, argv);
+    download_child_exec(c->fd, headers, (size_t)headers_len, argv, duration);
     _exit(127);
   }
 
