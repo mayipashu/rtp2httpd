@@ -25,6 +25,10 @@ const base: TranslationDict = {
   mediaLinkCopied: "Media link copied",
   copyMediaLinkFailed: "Could not copy the media link",
   copyMediaLinkUnavailable: "No media link available for this item",
+  downloadReplay: "Download replay (MP4)",
+  downloadStarted: "Download started",
+  downloadUnavailable: "No downloadable replay available for this program",
+  downloadUnavailableNoFfmpeg: "Server FFmpeg is unavailable; MP4 download is disabled",
 
   // EPG view
   noEpgAvailable: "No program guide available for this channel",
@@ -167,6 +171,10 @@ const zhHans: TranslationDict = {
   mediaLinkCopied: "已复制媒体直链",
   copyMediaLinkFailed: "复制媒体直链失败",
   copyMediaLinkUnavailable: "该项没有可复制的媒体直链",
+  downloadReplay: "下载回看 (MP4)",
+  downloadStarted: "已开始下载",
+  downloadUnavailable: "该节目没有可下载的回看",
+  downloadUnavailableNoFfmpeg: "服务器未安装 FFmpeg，无法生成 MP4",
 
   // EPG 视图
   noEpgAvailable: "此频道暂无节目单",
@@ -309,6 +317,10 @@ const zhHant: TranslationDict = {
   mediaLinkCopied: "已複製媒體直鏈",
   copyMediaLinkFailed: "複製媒體直鏈失敗",
   copyMediaLinkUnavailable: "該項沒有可複製的媒體直鏈",
+  downloadReplay: "下載回看 (MP4)",
+  downloadStarted: "已開始下載",
+  downloadUnavailable: "該節目沒有可下載的回看",
+  downloadUnavailableNoFfmpeg: "伺服器未安裝 FFmpeg，無法產生 MP4",
 
   // EPG 視圖
   noEpgAvailable: "此頻道暫無節目表",

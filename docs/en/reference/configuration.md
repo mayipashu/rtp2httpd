@@ -253,7 +253,7 @@ video-snapshot = no
 ffmpeg-path = /usr/bin/ffmpeg
 
 # Additional FFmpeg arguments (default: -hwaccel none)
-# These arguments are passed to ffmpeg when generating snapshots
+# These arguments are passed to ffmpeg when generating snapshots and remuxing replay downloads to MP4
 # Common options: -hwaccel none, -hwaccel auto, -hwaccel vaapi, -hwaccel qsv
 ffmpeg-args = -hwaccel none
 

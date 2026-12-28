@@ -251,7 +251,7 @@ video-snapshot = no
 ffmpeg-path = /usr/bin/ffmpeg
 
 # FFmpeg 额外参数（默认: -hwaccel none）
-# 这些参数在生成快照时传递给 ffmpeg
+# 这些参数在生成快照和回看 MP4 下载转封装时传递给 ffmpeg
 # 常用选项: -hwaccel none, -hwaccel auto, -hwaccel vaapi, -hwaccel qsv
 ffmpeg-args = -hwaccel none
 

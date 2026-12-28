@@ -162,7 +162,7 @@ class TestPlayerPage:
         assert 'rel="manifest" href="./player.webmanifest" crossorigin="use-credentials"' in text
         assert 'rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png"' in text
         assert 'rel="apple-touch-icon" sizes="192x192" href="./assets/icon-192.png"' in text
-        assert 'name="apple-mobile-web-app-title" content="R2H 播放器"' in text
+        assert 'name="apple-mobile-web-app-title" content="IPTV播放器"' in text
 
 
 # ---------------------------------------------------------------------------

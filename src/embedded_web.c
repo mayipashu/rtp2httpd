@@ -1,5 +1,6 @@
 #include "configuration.h"
 #include "connection.h"
+#include "download.h"
 #include "embedded_web_data.h"
 #include "http.h"
 #include "utils.h"
@@ -363,7 +364,9 @@ static int handle_embedded_html(connection_t *c, const embedded_file_t *file) {
     return -1;
   }
 
-  injection_size = strlen(escaped_base_href) + strlen(escaped_prefix) + 160;
+  int download_available = download_ffmpeg_available();
+
+  injection_size = strlen(escaped_base_href) + strlen(escaped_prefix) + 200;
   injection = malloc(injection_size);
   if (!injection) {
     free(escaped_base_href);
@@ -374,8 +377,9 @@ static int handle_embedded_html(connection_t *c, const embedded_file_t *file) {
 
   injection_len = snprintf(injection, injection_size,
                            "<base href=\"%s\">\n"
-                           "<script>window.__RTP2HTTPD_CONFIG__={\"appPathPrefix\":\"%s\",\"logLevel\":%d};</script>\n",
-                           escaped_base_href, escaped_prefix, config.verbosity);
+                           "<script>window.__RTP2HTTPD_CONFIG__={\"appPathPrefix\":\"%s\",\"logLevel\":%d,"
+                           "\"downloadAvailable\":%s};</script>\n",
+                           escaped_base_href, escaped_prefix, config.verbosity, download_available ? "true" : "false");
   free(escaped_base_href);
   free(escaped_prefix);
 

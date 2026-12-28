@@ -1,5 +1,5 @@
 import { clsx } from "clsx";
-import { Circle, History } from "lucide-react";
+import { Circle, Download, History } from "lucide-react";
 import {
   memo,
   type MouseEvent as ReactMouseEvent,
@@ -30,6 +30,7 @@ interface EPGViewProps {
   epgData: EPGData;
   onProgramSelect: (programStart: Date, programEnd: Date) => void;
   onCopyMediaLink: (program: EPGProgram) => void;
+  onDownloadProgram: (program: EPGProgram) => void;
   locale: Locale;
   supportsCatchup: boolean;
   currentPlayingProgram: EPGProgram | null;
@@ -60,6 +61,7 @@ interface EPGProgramItemProps {
   durationMinutes: number;
   handleProgramClick: (programStart: Date, programEnd: Date) => void;
   onCopyMediaLink: (program: EPGProgram) => void;
+  onDownloadProgram: (program: EPGProgram) => void;
   isPast: boolean;
   locale: Locale;
   onAir: boolean;
@@ -74,6 +76,7 @@ const EPGProgramItem = memo(function EPGProgramItem({
   durationMinutes,
   handleProgramClick,
   onCopyMediaLink,
+  onDownloadProgram,
   isPast,
   locale,
   onAir,
@@ -83,6 +86,7 @@ const EPGProgramItem = memo(function EPGProgramItem({
   supportsCatchup,
 }: EPGProgramItemProps) {
   const t = usePlayerTranslation(locale);
+  const canDownload = isPast && supportsCatchup;
 
   const handleMouseDown = useCallback((event: ReactMouseEvent<HTMLButtonElement>) => {
     if (isMiddleMouseButton(event)) event.preventDefault();
@@ -98,31 +102,45 @@ const EPGProgramItem = memo(function EPGProgramItem({
     [onCopyMediaLink, program],
   );
 
+  const handleDownloadClick = useCallback(
+    (event: ReactMouseEvent<HTMLButtonElement>) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onDownloadProgram(program);
+    },
+    [onDownloadProgram, program],
+  );
+
   return (
-    <button
-      type="button"
-      ref={playing ? currentProgramRef : null}
+    <div
       className={clsx(
         PLAYER_LIST_SURFACE_BASE_CLASS,
         PLAYER_EPG_LIST_ITEM_CLASS,
-        "w-full text-left",
+        "w-full",
         playing ? PLAYER_LIST_SURFACE_SELECTED_CLASS : PLAYER_LIST_SURFACE_DEFAULT_CLASS,
         ((isPast && supportsCatchup) || onAir) && "cursor-pointer",
         !playing && ((isPast && supportsCatchup) || onAir) && PLAYER_LIST_SURFACE_HOVER_CLASS,
       )}
-      onMouseDown={handleMouseDown}
-      onAuxClick={handleAuxClick}
-      onClick={() => {
-        if (isPast && supportsCatchup) {
-          handleProgramClick(program.start, program.end);
-        } else if (onAir) {
-          const now = new Date();
-          handleProgramClick(now, now);
-        }
-      }}
     >
       <PlayerSelectedGlassLayers visible={playing} />
-      <div className="relative z-10 flex items-center gap-2 p-2 md:gap-2.5 md:p-2.5">
+      <button
+        type="button"
+        ref={playing ? currentProgramRef : null}
+        className={clsx(
+          "relative z-10 flex w-full items-center gap-2 p-2 text-left md:gap-2.5 md:p-2.5",
+          canDownload && "pr-9 md:pr-10",
+        )}
+        onMouseDown={handleMouseDown}
+        onAuxClick={handleAuxClick}
+        onClick={() => {
+          if (isPast && supportsCatchup) {
+            handleProgramClick(program.start, program.end);
+          } else if (onAir) {
+            const now = new Date();
+            handleProgramClick(now, now);
+          }
+        }}
+      >
         <div className="flex shrink-0">
           {playing ? (
             <div
@@ -169,8 +187,20 @@ const EPGProgramItem = memo(function EPGProgramItem({
             </span>
           )}
         </div>
-      </div>
-    </button>
+      </button>
+
+      {canDownload && (
+        <button
+          type="button"
+          aria-label={t("downloadReplay")}
+          title={t("downloadReplay")}
+          className="absolute top-1/2 right-1.5 z-20 flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border border-transparent text-slate-500 transition-[color,background-color,border-color] duration-150 hover:border-blue-400/35 hover:bg-blue-500/10 hover:text-blue-700 motion-reduce:transition-none dark:text-slate-400 dark:hover:border-blue-300/25 dark:hover:bg-blue-300/10 dark:hover:text-blue-200 md:h-8 md:w-8"
+          onClick={handleDownloadClick}
+        >
+          <Download className="h-3.5 w-3.5 md:h-4 md:w-4" />
+        </button>
+      )}
+    </div>
   );
 });
 
@@ -208,6 +238,7 @@ interface EPGDateSectionProps {
   currentTimeMs: number;
   handleProgramClick: (programStart: Date, programEnd: Date) => void;
   onCopyMediaLink: (program: EPGProgram) => void;
+  onDownloadProgram: (program: EPGProgram) => void;
   locale: Locale;
   section: EPGDateSectionData;
   supportsCatchup: boolean;
@@ -220,6 +251,7 @@ const EPGDateSection = memo(function EPGDateSection({
   currentTimeMs,
   handleProgramClick,
   onCopyMediaLink,
+  onDownloadProgram,
   locale,
   section,
   supportsCatchup,
@@ -242,6 +274,7 @@ const EPGDateSection = memo(function EPGDateSection({
               durationMinutes={durationMinutes}
               handleProgramClick={handleProgramClick}
               onCopyMediaLink={onCopyMediaLink}
+              onDownloadProgram={onDownloadProgram}
               isPast={program.end.getTime() <= currentTimeMs}
               locale={locale}
               onAir={program.start.getTime() <= currentTimeMs && program.end.getTime() > currentTimeMs}
@@ -262,6 +295,7 @@ function EPGViewComponent({
   epgData,
   onProgramSelect,
   onCopyMediaLink,
+  onDownloadProgram,
   locale,
   supportsCatchup,
   currentPlayingProgram,
@@ -358,6 +392,7 @@ function EPGViewComponent({
             currentTimeMs={currentTimeMs}
             handleProgramClick={handleProgramClick}
             onCopyMediaLink={onCopyMediaLink}
+            onDownloadProgram={onDownloadProgram}
             locale={locale}
             section={section}
             supportsCatchup={supportsCatchup}

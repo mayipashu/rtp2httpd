@@ -1,5 +1,6 @@
 #include "connection.h"
 #include "access_log.h"
+#include "download.h"
 #include "embedded_web.h"
 #include "epg.h"
 #include "http.h"
@@ -14,6 +15,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -99,6 +101,43 @@ static int connection_client_is_tcp(const connection_t *c) {
   if (!c || c->client_addr_len == 0)
     return 0;
   return c->client_addr.ss_family == AF_INET || c->client_addr.ss_family == AF_INET6;
+}
+
+/* True when the peer is this same host (loopback, or a connection to one of
+ * the addresses this process is bound to).  Used only to recognize FFmpeg's
+ * internal download fetch, which may need to bypass Host validation when the
+ * public hostname is not resolvable from the router itself. */
+static int connection_client_is_local(const connection_t *c) {
+  struct sockaddr_storage local;
+  socklen_t local_len = sizeof(local);
+
+  if (!c || c->fd < 0 || c->client_addr_len == 0)
+    return 0;
+
+  if (c->client_addr.ss_family == AF_UNIX)
+    return 1;
+
+  if (c->client_addr.ss_family == AF_INET) {
+    const struct sockaddr_in *peer = (const struct sockaddr_in *)&c->client_addr;
+
+    if (ntohl(peer->sin_addr.s_addr) == INADDR_LOOPBACK)
+      return 1;
+    if (getsockname(c->fd, (struct sockaddr *)&local, &local_len) != 0 || local.ss_family != AF_INET)
+      return 0;
+    return ((const struct sockaddr_in *)&local)->sin_addr.s_addr == peer->sin_addr.s_addr;
+  }
+
+  if (c->client_addr.ss_family == AF_INET6) {
+    const struct sockaddr_in6 *peer = (const struct sockaddr_in6 *)&c->client_addr;
+
+    if (IN6_IS_ADDR_LOOPBACK(&peer->sin6_addr))
+      return 1;
+    if (getsockname(c->fd, (struct sockaddr *)&local, &local_len) != 0 || local.ss_family != AF_INET6)
+      return 0;
+    return memcmp(&((const struct sockaddr_in6 *)&local)->sin6_addr, &peer->sin6_addr, sizeof(peer->sin6_addr)) == 0;
+  }
+
+  return 0;
 }
 
 /**
@@ -879,8 +918,9 @@ int connection_route_and_start(connection_t *c) {
   /* Parse configured hostname once if needed (extract protocol and host) */
   char protocol[16] = {0};
   char expected_host[256] = {0};
+  int internal_download = c->http_req->x_r2h_download && connection_client_is_local(c);
 
-  if (config.hostname != NULL && config.hostname[0] != '\0') {
+  if (!internal_download && config.hostname != NULL && config.hostname[0] != '\0') {
     /* Parse URL components from config.hostname */
     if (http_parse_url_components(config.hostname, protocol, expected_host, NULL, NULL) != 0) {
       logger(LOG_ERROR, "Failed to parse configured hostname: %s", config.hostname);
@@ -1031,6 +1071,13 @@ int connection_route_and_start(connection_t *c) {
   if (player_route_len == path_len && strncmp(service_path, player_route, path_len) == 0) {
     handle_embedded_file(c, "/player.html");
     return 0;
+  }
+
+  /* Handle replay MP4 downloads (FFmpeg remux handoff) */
+  const char *download_route = "download.mp4";
+  size_t download_route_len = strlen(download_route);
+  if (download_route_len == path_len && strncmp(service_path, download_route, path_len) == 0) {
+    return handle_download_request(c);
   }
 
   /* Handle /playlist.m3u request */

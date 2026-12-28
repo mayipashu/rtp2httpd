@@ -2,6 +2,7 @@ import type { Channel, Source } from "../types/player";
 import { buildCatchupUrl } from "./catchup-url";
 import { CATCHUP_MIN_DURATION_MS, type CatchupProgramBound } from "./catchup-windows";
 import { getLastSourceIndex } from "./player-storage";
+import { buildAppPath } from "./url";
 
 /**
  * Strip a `$label` suffix the same way the server does for request paths.
@@ -100,14 +101,15 @@ export function formatMediaDownloadTimestamp(date: Date): string {
   return `${date.getFullYear()}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}-${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`;
 }
 
-export function sanitizeMediaDownloadFilename(name: string): string {
+export function sanitizeMediaDownloadFilename(name: string, extension = ".ts"): string {
+  const ext = extension.startsWith(".") ? extension : `.${extension}`;
   let sanitized = replaceForbiddenFilenameChars(name).replace(/\s+/g, " ").trim();
   sanitized = sanitized.replace(/_+/g, "_").replace(/[.\s_]+$/g, "");
   if (!sanitized) sanitized = "download";
-  if (sanitized.length > MEDIA_DOWNLOAD_FILENAME_MAX - 3) {
-    sanitized = sanitized.slice(0, MEDIA_DOWNLOAD_FILENAME_MAX - 3).replace(/[.\s_]+$/g, "") || "download";
+  if (sanitized.length > MEDIA_DOWNLOAD_FILENAME_MAX - ext.length) {
+    sanitized = sanitized.slice(0, MEDIA_DOWNLOAD_FILENAME_MAX - ext.length).replace(/[.\s_]+$/g, "") || "download";
   }
-  if (!sanitized.toLowerCase().endsWith(".ts")) sanitized += ".ts";
+  if (!sanitized.toLowerCase().endsWith(ext)) sanitized += ext;
   return sanitized;
 }
 
@@ -117,6 +119,7 @@ export function buildMediaDownloadFilename(options: {
   programTitle?: string;
   start?: Date;
   end?: Date;
+  extension?: string;
 }): string {
   const parts = [options.channelName, options.sourceLabel, options.programTitle].filter((part): part is string =>
     Boolean(part?.trim()),
@@ -124,7 +127,7 @@ export function buildMediaDownloadFilename(options: {
   if (options.start && options.end) {
     parts.push(`${formatMediaDownloadTimestamp(options.start)}_${formatMediaDownloadTimestamp(options.end)}`);
   }
-  return sanitizeMediaDownloadFilename(parts.join("_"));
+  return sanitizeMediaDownloadFilename(parts.join("_"), options.extension);
 }
 
 function appendQueryParam(url: string, key: string, value: string): string {
@@ -203,6 +206,71 @@ export function getProgramMediaUrl(
     );
   }
   return null;
+}
+
+export interface ProgramDownloadLink {
+  url: string;
+  filename: string;
+}
+
+/** Keep same-origin media URLs site-relative so FFmpeg fetches them through
+ * this rtp2httpd instance, even when the page was opened by a public hostname
+ * that is not resolvable from the router itself. */
+function toDownloadInputUrl(mediaUrl: string, pageHref?: string): string {
+  if (!pageHref) return mediaUrl;
+  try {
+    const media = new URL(mediaUrl);
+    const page = new URL(pageHref);
+    if (media.origin === page.origin) return `${media.pathname}${media.search}`;
+  } catch {
+    // Fall through and let the server handle the original URL.
+  }
+  return mediaUrl;
+}
+
+/**
+ * Build an MP4 download link for a catch-up programme.
+ *
+ * The returned URL targets `/download.mp4`, which asks the server to remux the
+ * catch-up stream with FFmpeg.  The filename is also returned so callers can
+ * show or reuse the exact name the server will send.
+ */
+export function getProgramDownloadLink(
+  channel: Channel,
+  program: CatchupProgramBound & { title?: string },
+  preferredIndex?: number,
+  now = new Date(),
+  baseHref = typeof document === "undefined" ? undefined : document.baseURI,
+): ProgramDownloadLink | null {
+  const catchupSource = pickCatchupSource(channel, preferredIndex);
+  if (!catchupSource?.catchupSource) return null;
+
+  const start = program.start;
+  const end = new Date(Math.max(program.end.getTime(), start.getTime() + CATCHUP_MIN_DURATION_MS));
+  const sourceForCopy: Source = {
+    ...catchupSource,
+    url: stripPlaylistUrlLabel(catchupSource.url),
+  };
+  const mediaUrl = toAbsoluteMediaUrl(buildCatchupUrl(sourceForCopy, start, end, now), baseHref);
+  const inputUrl = toDownloadInputUrl(mediaUrl, baseHref);
+  const durationSeconds = Math.max(1, Math.round((end.getTime() - start.getTime()) / 1000));
+  const filename = buildMediaDownloadFilename({
+    channelName: channel.name,
+    sourceLabel: catchupSource.label,
+    programTitle: program.title,
+    start,
+    end,
+    extension: ".mp4",
+  });
+
+  const endpoint = buildAppPath("/download.mp4");
+  const endpointUrl = baseHref ? new URL(endpoint, baseHref) : new URL(endpoint, "http://localhost");
+  endpointUrl.searchParams.set("url", inputUrl);
+  endpointUrl.searchParams.set("duration", String(durationSeconds));
+  endpointUrl.searchParams.set("filename", filename);
+
+  const url = baseHref ? endpointUrl.href : `${endpointUrl.pathname}${endpointUrl.search}`;
+  return { url: withPageAuthToken(url), filename };
 }
 
 export function isMiddleMouseButton(event: { button: number }): boolean {
