@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -27,10 +28,10 @@
 /* Reserve slots for the fixed FFmpeg arguments appended after user args. */
 #define DOWNLOAD_ARGV_RESERVED 64
 
-/* Close every descriptor above stderr.  The download child keeps only its
- * client socket (dup'ed onto stdout), so inherited listeners, epoll fds and
- * other client sockets must not survive the exec. */
-static void download_close_extra_fds(void) {
+/* Close every descriptor above stderr, keeping the listed descriptors open.
+ * Inherited listeners, epoll fds and other client sockets must not survive
+ * into the relay or FFmpeg processes. */
+static void download_close_fds_except(const int *keep, size_t keep_count) {
   struct rlimit rl;
   long max_fd = 1024;
 
@@ -41,8 +42,17 @@ static void download_close_extra_fds(void) {
       max_fd = (long)rl.rlim_cur;
   }
 
-  for (long fd = 3; fd < max_fd; fd++)
-    close((int)fd);
+  for (long fd = 3; fd < max_fd; fd++) {
+    int allowed = 0;
+    for (size_t i = 0; i < keep_count; i++) {
+      if (keep[i] == (int)fd) {
+        allowed = 1;
+        break;
+      }
+    }
+    if (!allowed)
+      close((int)fd);
+  }
 }
 
 static int download_write_all(int fd, const void *data, size_t len) {
@@ -217,41 +227,225 @@ static int download_parse_duration(const char *value, long *seconds) {
   return 0;
 }
 
-static void download_child_exec(int client_fd, const char *headers, size_t headers_len, const char *const argv[]) {
-  /* Duplicate above the standard descriptors so redirecting stdin/stderr
-   * cannot accidentally close the only copy of the client socket. */
-  int out_fd = fcntl(client_fd, F_DUPFD, 3);
-  int devnull_fd;
+#define DOWNLOAD_STDERR_MAX 2048
+#define DOWNLOAD_FIRST_BYTE_TIMEOUT_MS 20000
+#define DOWNLOAD_STREAM_IDLE_TIMEOUT_MS 30000
 
-  if (out_fd < 0)
+static void download_write_error(int fd, int status, const char *reason, const char *detail) {
+  char head[256];
+  char body[512];
+  int n;
+
+  n = snprintf(head, sizeof(head),
+               "HTTP/1.1 %d %s\r\n"
+               "Content-Type: text/plain; charset=utf-8\r\n"
+               "Cache-Control: no-store\r\n"
+               "Connection: close\r\n"
+               "\r\n",
+               status, reason);
+  if (n > 0)
+    (void)download_write_all(fd, head, (size_t)n);
+
+  n = snprintf(body, sizeof(body), "Download failed: %s\n", detail);
+  if (n > 0)
+    (void)download_write_all(fd, body, (size_t)n);
+}
+
+/* Extract the last non-empty line of FFmpeg's stderr, drop control
+ * characters, and cut any embedded URL so a failed download reports a short
+ * reason without echoing the media URL (which can carry auth tokens). */
+static void download_stderr_last_line(const char *buf, char *out, size_t out_size) {
+  size_t len = strlen(buf);
+  size_t start;
+  size_t n = 0;
+  const char *p;
+
+  while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ' || buf[len - 1] == '\t'))
+    len--;
+  start = len;
+  while (start > 0 && buf[start - 1] != '\n')
+    start--;
+
+  for (p = buf + start; p < buf + len && n + 1 < out_size; p++) {
+    unsigned char ch = (unsigned char)*p;
+    if (ch == '\r' || ch == '\n' || ch == '\t')
+      ch = ' ';
+    if (ch < 32 || ch == 127)
+      continue;
+    out[n++] = (char)ch;
+  }
+  out[n] = '\0';
+
+  for (size_t i = 0; i + 7 < n; i++) {
+    if (strncmp(out + i, "http://", 7) == 0 || strncmp(out + i, "https://", 8) == 0) {
+      n = i;
+      break;
+    }
+  }
+  while (n > 0 && out[n - 1] == ' ')
+    n--;
+  out[n] = '\0';
+}
+
+/* Relay FFmpeg's MP4 output to the client socket.  The response headers are
+ * written only after FFmpeg produces its first byte, so an unreachable or
+ * empty source yields a real HTTP error instead of a zero-byte 200 file. */
+static void download_child_exec(int client_fd, const char *headers, size_t headers_len, const char *const argv[]) {
+  int out_pipe[2];
+  int err_pipe[2];
+  int err_fd;
+  pid_t ff_pid;
+  int status = 0;
+  int headers_sent = 0;
+  char errbuf[DOWNLOAD_STDERR_MAX];
+  size_t errlen = 0;
+  char buf[65536];
+  char detail[300];
+
+  if (pipe(out_pipe) != 0)
+    _exit(1);
+  if (pipe(err_pipe) != 0)
     _exit(1);
 
-  /* The worker ignores SIGPIPE.  FFmpeg should instead die when the browser
-   * closes the socket, so restore the default disposition for the child. */
-  signal(SIGPIPE, SIG_DFL);
+  ff_pid = fork();
+  if (ff_pid < 0)
+    _exit(1);
 
-  devnull_fd = open("/dev/null", O_RDWR);
-  if (devnull_fd >= 0) {
-    (void)dup2(devnull_fd, STDIN_FILENO);
-    (void)dup2(devnull_fd, STDERR_FILENO);
-    if (devnull_fd > STDERR_FILENO)
-      close(devnull_fd);
+  if (ff_pid == 0) {
+    int keep[2] = {out_pipe[1], err_pipe[1]};
+    int devnull_fd;
+
+    signal(SIGPIPE, SIG_DFL);
+
+    devnull_fd = open("/dev/null", O_RDWR);
+    if (devnull_fd >= 0) {
+      (void)dup2(devnull_fd, STDIN_FILENO);
+      if (devnull_fd > STDERR_FILENO)
+        close(devnull_fd);
+    }
+    if (dup2(out_pipe[1], STDOUT_FILENO) < 0)
+      _exit(1);
+    if (dup2(err_pipe[1], STDERR_FILENO) < 0)
+      _exit(1);
+
+    download_close_fds_except(keep, 2);
+
+    execvp(argv[0], (char *const *)(uintptr_t)argv);
+    _exit(127);
   }
 
-  if (dup2(out_fd, STDOUT_FILENO) < 0)
-    _exit(1);
+  close(out_pipe[1]);
+  close(err_pipe[1]);
+  err_fd = err_pipe[0];
 
-  download_close_extra_fds();
+  {
+    int keep[3] = {client_fd, out_pipe[0], err_pipe[0]};
+    download_close_fds_except(keep, 3);
+  }
 
-  int flags = fcntl(STDOUT_FILENO, F_GETFL, 0);
-  if (flags >= 0)
-    (void)fcntl(STDOUT_FILENO, F_SETFL, flags & ~O_NONBLOCK);
+  {
+    int flags = fcntl(client_fd, F_GETFL, 0);
+    if (flags >= 0)
+      (void)fcntl(client_fd, F_SETFL, flags & ~O_NONBLOCK);
+  }
+  for (int i = 0; i < 2; i++) {
+    int fd = i == 0 ? out_pipe[0] : err_pipe[0];
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+      (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  }
 
-  if (download_write_all(STDOUT_FILENO, headers, headers_len) != 0)
-    _exit(1);
+  for (;;) {
+    struct pollfd fds[2];
+    int pr;
 
-  execvp(argv[0], (char *const *)(uintptr_t)argv);
-  _exit(127);
+    fds[0].fd = out_pipe[0];
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    fds[1].fd = err_fd;
+    fds[1].events = POLLIN;
+    fds[1].revents = 0;
+
+    pr = poll(fds, 2, headers_sent ? DOWNLOAD_STREAM_IDLE_TIMEOUT_MS : DOWNLOAD_FIRST_BYTE_TIMEOUT_MS);
+    if (pr < 0) {
+      if (errno == EINTR)
+        continue;
+      break;
+    }
+    if (pr == 0) {
+      kill(ff_pid, SIGKILL);
+      while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
+      }
+      if (!headers_sent)
+        download_write_error(client_fd, 504, "Gateway Timeout", "timed out waiting for media data from the source");
+      _exit(0);
+    }
+
+    if (err_fd >= 0 && (fds[1].revents & (POLLIN | POLLHUP | POLLERR))) {
+      ssize_t n = read(err_fd, buf, sizeof(buf));
+      if (n > 0) {
+        if (errlen + (size_t)n >= sizeof(errbuf)) {
+          size_t drop = errlen + (size_t)n - (sizeof(errbuf) - 1);
+          if (drop >= errlen)
+            errlen = 0;
+          else {
+            memmove(errbuf, errbuf + drop, errlen - drop);
+            errlen -= drop;
+          }
+        }
+        memcpy(errbuf + errlen, buf, (size_t)n);
+        errlen += (size_t)n;
+        errbuf[errlen] = '\0';
+      } else if (n == 0) {
+        close(err_fd);
+        err_fd = -1;
+      }
+    }
+
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(out_pipe[0], buf, sizeof(buf));
+      if (n > 0) {
+        if (!headers_sent) {
+          if (download_write_all(client_fd, headers, headers_len) != 0) {
+            kill(ff_pid, SIGKILL);
+            while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
+            }
+            _exit(0);
+          }
+          headers_sent = 1;
+        }
+        if (download_write_all(client_fd, buf, (size_t)n) != 0) {
+          kill(ff_pid, SIGKILL);
+          while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
+          }
+          _exit(0);
+        }
+      } else if (n == 0) {
+        break;
+      }
+    }
+  }
+
+  close(out_pipe[0]);
+  if (err_fd >= 0)
+    close(err_fd);
+  while (waitpid(ff_pid, &status, 0) < 0 && errno == EINTR) {
+  }
+
+  if (!headers_sent) {
+    errbuf[errlen] = '\0';
+    detail[0] = '\0';
+    download_stderr_last_line(errbuf, detail, sizeof(detail));
+    if (detail[0] == '\0') {
+      if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        snprintf(detail, sizeof(detail), "the source produced no media data");
+      else
+        snprintf(detail, sizeof(detail), "FFmpeg could not read the source (exit status %d)",
+                 WIFEXITED(status) ? WEXITSTATUS(status) : 1);
+    }
+    download_write_error(client_fd, 502, "Bad Gateway", detail);
+  }
+  _exit(0);
 }
 
 int handle_download_request(connection_t *c) {

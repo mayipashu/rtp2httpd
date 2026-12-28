@@ -321,6 +321,34 @@ function PlayerPage() {
       form.action = `${parsed.origin}${parsed.pathname}`;
       form.style.display = "none";
 
+      // Target a hidden iframe so an error response (for example 502 when the
+      // catch-up source is unreachable) does not replace the player page.  An
+      // attachment response stays in the iframe, so the frame is reused and
+      // only removed when the player unmounts.
+      const frameName = "r2h-download-frame";
+      let frame = document.querySelector<HTMLIFrameElement>(`iframe[name="${frameName}"]`);
+      if (!frame) {
+        frame = document.createElement("iframe");
+        frame.name = frameName;
+        frame.style.display = "none";
+        frame.tabIndex = -1;
+        frame.setAttribute("aria-hidden", "true");
+        document.body.appendChild(frame);
+      }
+      const activeFrame = frame;
+      const onFrameLoad = () => {
+        let text: string | undefined;
+        try {
+          text = activeFrame.contentDocument?.body?.textContent?.trim();
+        } catch {
+          // Ignore cross-origin or detached frames.
+        }
+        if (text) showToast(text.slice(0, 300), "error");
+      };
+      activeFrame.addEventListener("load", onFrameLoad);
+      window.setTimeout(() => activeFrame.removeEventListener("load", onFrameLoad), 60000);
+      form.target = frameName;
+
       const token = parsed.searchParams.get("r2h-token");
       if (token) {
         form.action += `?r2h-token=${encodeURIComponent(token)}`;
