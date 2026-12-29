@@ -1,7 +1,7 @@
 #include "download.h"
-#include "download_mp4.h"
-#include "download_av.h"
 #include "configuration.h"
+#include "download_av.h"
+#include "download_mp4.h"
 #include "http.h"
 #include "utils.h"
 #include <errno.h>
@@ -322,9 +322,8 @@ static int download_mp4_write_cb(void *ctx, const uint8_t *data, size_t len) {
 /* Relay FFmpeg's MP4 output to the client socket.  The response headers are
  * written only after FFmpeg produces its first byte, so an unreachable or
  * empty source yields a real HTTP error instead of a zero-byte 200 file. */
-static void download_child_exec(int client_fd, const char *headers, size_t headers_len,
-                                const char *const argv[], long duration_seconds, const char *input_url,
-                                int local_input) {
+static void download_child_exec(int client_fd, const char *headers, size_t headers_len, const char *const argv[],
+                                long duration_seconds, const char *input_url, int local_input) {
   int out_pipe[2];
   int err_pipe[2];
   int err_fd;

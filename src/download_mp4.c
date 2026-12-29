@@ -86,9 +86,7 @@ static uint32_t mp4_r32(const uint8_t *p) {
   return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static uint64_t mp4_r64(const uint8_t *p) {
-  return ((uint64_t)mp4_r32(p) << 32) | (uint64_t)mp4_r32(p + 4);
-}
+static uint64_t mp4_r64(const uint8_t *p) { return ((uint64_t)mp4_r32(p) << 32) | (uint64_t)mp4_r32(p + 4); }
 
 static void mp4_w32(uint8_t *p, uint32_t v) {
   p[0] = (uint8_t)(v >> 24);
@@ -161,9 +159,7 @@ static int mp4_append_box(mp4_buf_t *out, uint32_t type, const uint8_t *payload,
   return mp4_buf_append(out, payload, len);
 }
 
-static size_t mp4_box_header_size(const uint8_t *p) {
-  return mp4_r32(p) == 1 ? 16 : 8;
-}
+static size_t mp4_box_header_size(const uint8_t *p) { return mp4_r32(p) == 1 ? 16 : 8; }
 
 /* Return 1 when a box was read, 0 at the end, -1 on a malformed box. */
 static int mp4_next_box(const uint8_t *buf, size_t len, size_t *pos, size_t *box_off, size_t *box_size,
@@ -213,13 +209,9 @@ static int mp4_find_child(const uint8_t *buf, size_t box_off, size_t box_size, u
   return -1;
 }
 
-static uint32_t mp4_mvhd_timescale(const uint8_t *box) {
-  return box[8] == 1 ? mp4_r32(box + 28) : mp4_r32(box + 20);
-}
+static uint32_t mp4_mvhd_timescale(const uint8_t *box) { return box[8] == 1 ? mp4_r32(box + 28) : mp4_r32(box + 20); }
 
-static uint32_t mp4_mdhd_timescale(const uint8_t *box) {
-  return box[8] == 1 ? mp4_r32(box + 28) : mp4_r32(box + 20);
-}
+static uint32_t mp4_mdhd_timescale(const uint8_t *box) { return box[8] == 1 ? mp4_r32(box + 28) : mp4_r32(box + 20); }
 
 static int mp4_parse_init(download_mp4_t *m) {
   size_t pos, off, size;
@@ -574,8 +566,7 @@ static int mp4_handle_header(download_mp4_t *m) {
   m->payload_remaining = size - header;
   m->box_buf.len = 0;
 
-  if (type == FOURCC('f', 't', 'y', 'p') || type == FOURCC('m', 'o', 'o', 'v') ||
-      type == FOURCC('m', 'o', 'o', 'f')) {
+  if (type == FOURCC('f', 't', 'y', 'p') || type == FOURCC('m', 'o', 'o', 'v') || type == FOURCC('m', 'o', 'o', 'f')) {
     size_t limit;
 
     if (type == FOURCC('f', 't', 'y', 'p'))

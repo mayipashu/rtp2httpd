@@ -119,8 +119,8 @@ static int handle_decoded_frame(audio_state_t *a, AVFormatContext *out, AVFrame 
   int ret;
 
   if (!a->swr) {
-    ret = swr_alloc_set_opts2(&a->swr, &a->enc->ch_layout, a->enc->sample_fmt, a->enc->sample_rate,
-                              &frame->ch_layout, (enum AVSampleFormat)frame->format, frame->sample_rate, 0, NULL);
+    ret = swr_alloc_set_opts2(&a->swr, &a->enc->ch_layout, a->enc->sample_fmt, a->enc->sample_rate, &frame->ch_layout,
+                              (enum AVSampleFormat)frame->format, frame->sample_rate, 0, NULL);
     if (ret < 0 || !a->swr) {
       log_av_error("Resampler alloc", ret);
       return -1;
