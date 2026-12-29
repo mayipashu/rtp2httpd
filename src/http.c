@@ -174,18 +174,30 @@ static size_t http_utf8_char_len(unsigned char c) {
   return 0;
 }
 
-static int http_filename_has_ts_suffix(const char *name, size_t len) {
-  return len >= 3 && strcasecmp(name + len - 3, ".ts") == 0;
+static int http_filename_has_suffix(const char *name, size_t len, const char *suffix) {
+  size_t suffix_len = strlen(suffix);
+
+  return len >= suffix_len && strcasecmp(name + len - suffix_len, suffix) == 0;
 }
 
-int http_sanitize_download_filename(const char *input, char *output, size_t output_size) {
+int http_sanitize_download_filename_with_suffix(const char *input, char *output, size_t output_size,
+                                                const char *suffix) {
   char tmp[HTTP_DOWNLOAD_FILENAME_MAX + 8];
   size_t out_len = 0;
   size_t i = 0;
   int pending_sep = 1;
   size_t name_len;
+  size_t suffix_len;
 
   if (!input || !output || output_size < 5)
+    return -1;
+
+  if (!suffix || !suffix[0])
+    suffix = ".ts";
+  if (suffix[0] != '.')
+    return -1;
+  suffix_len = strlen(suffix);
+  if (suffix_len > 8)
     return -1;
 
   while (input[i] && out_len < HTTP_DOWNLOAD_FILENAME_MAX) {
@@ -228,12 +240,11 @@ int http_sanitize_download_filename(const char *input, char *output, size_t outp
 
   tmp[out_len] = '\0';
 
-  if (!http_filename_has_ts_suffix(tmp, out_len)) {
-    if (out_len + 3 >= sizeof(tmp))
-      out_len = HTTP_DOWNLOAD_FILENAME_MAX - 3;
-    tmp[out_len++] = '.';
-    tmp[out_len++] = 't';
-    tmp[out_len++] = 's';
+  if (!http_filename_has_suffix(tmp, out_len, suffix)) {
+    if (out_len + suffix_len > HTTP_DOWNLOAD_FILENAME_MAX)
+      out_len = HTTP_DOWNLOAD_FILENAME_MAX - suffix_len;
+    memcpy(tmp + out_len, suffix, suffix_len);
+    out_len += suffix_len;
     tmp[out_len] = '\0';
   }
 
@@ -242,6 +253,10 @@ int http_sanitize_download_filename(const char *input, char *output, size_t outp
     return -1;
   memcpy(output, tmp, name_len + 1);
   return 0;
+}
+
+int http_sanitize_download_filename(const char *input, char *output, size_t output_size) {
+  return http_sanitize_download_filename_with_suffix(input, output, output_size, ".ts");
 }
 
 static int http_is_rfc5987_attr_char(unsigned char c) {
@@ -388,7 +403,8 @@ static void http_request_consume_header(http_request_t *req, const struct phr_he
   if (!http_header_name_is(header, "Host") && !http_header_name_is(header, "Connection") &&
       !http_header_name_is(header, "Content-Length") && !http_header_name_is(header, "Transfer-Encoding") &&
       !http_header_name_is(header, "Accept-Encoding") && !http_header_name_is(header, "X-Forwarded-For") &&
-      !http_header_name_is(header, "X-Forwarded-Host") && !http_header_name_is(header, "X-Forwarded-Proto")) {
+      !http_header_name_is(header, "X-Forwarded-Host") && !http_header_name_is(header, "X-Forwarded-Proto") &&
+      !http_header_name_is(header, "X-R2H-Download")) {
     if (http_header_name_is(header, "Cookie") && config.r2h_token && config.r2h_token[0] != '\0') {
       char value_buf[HTTP_COOKIE_BUFFER_SIZE];
       char filter_buf[HTTP_COOKIE_BUFFER_SIZE];
@@ -426,6 +442,8 @@ static void http_request_consume_header(http_request_t *req, const struct phr_he
     http_headers_copy_token(req->if_none_match, sizeof(req->if_none_match), header->value, header->value_len);
   } else if (http_header_name_is(header, "X-Request-Snapshot")) {
     req->x_request_snapshot = (header->value_len > 0 && header->value[0] == '1');
+  } else if (http_header_name_is(header, "X-R2H-Download")) {
+    req->x_r2h_download = (header->value_len > 0 && header->value[0] == '1');
   } else if (http_header_name_is(header, "X-Forwarded-For")) {
     const char *comma = memchr(header->value, ',', header->value_len);
     size_t ip_len = comma ? (size_t)(comma - header->value) : header->value_len;

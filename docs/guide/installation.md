@@ -228,6 +228,38 @@ cmake --build build -j$(getconf _NPROCESSORS_ONLN)
 sudo cmake --install build
 ```
 
+### 内置 FFmpeg（单文件部署）
+
+默认情况下，回看 MP4 下载会调用外置的 `ffmpeg`。如果希望只部署一个 `rtp2httpd` 可执行文件，可以在编译时把 FFmpeg 静态库链接进 `rtp2httpd`：先编译一份精简的 FFmpeg 静态库，再用 `ENABLE_FFMPEG` 重新配置 rtp2httpd。
+
+以下以 aarch64 musl 交叉编译为例（本机编译时去掉交叉编译参数，并根据需要添加 `--disable-x86asm`）：
+
+```bash
+git clone --branch n7.0.2 --depth 1 https://github.com/FFmpeg/FFmpeg.git
+cd FFmpeg
+./configure --prefix=/opt/ffmpeg-aarch64-musl \
+  --target-os=linux --arch=aarch64 --enable-cross-compile \
+  --cross-prefix=/opt/aarch64-linux-musl-cross/bin/aarch64-linux-musl- \
+  --disable-asm --disable-everything \
+  --enable-network --enable-protocol=http,file,tcp \
+  --enable-demuxer=hls,mpegts \
+  --enable-decoder=mp2,aac,mp3,ac3,h264 \
+  --enable-encoder=aac --enable-parser=h264,aac,mp3 \
+  --enable-bsf=extract_extradata --enable-muxer=mp4 --enable-swresample \
+  --enable-pic --enable-static --disable-shared \
+  --disable-programs --disable-doc --disable-debug --disable-autodetect \
+  --disable-avfilter --disable-avdevice --disable-postproc --disable-swscale \
+  --disable-iconv --disable-zlib --disable-bzlib --disable-lzma --disable-sdl2
+make -j$(nproc)
+make install
+cd ..
+
+cmake -B build -DENABLE_FFMPEG=ON -DFFMPEG_ROOT=/opt/ffmpeg-aarch64-musl
+cmake --build build
+```
+
+启用后，下载功能使用内置 FFmpeg，不再需要外部的 `ffmpeg` 可执行文件，`ffmpeg-path` 配置也会被忽略。未启用时保持原来的外置 FFmpeg 模式（需要安装 ffmpeg）。
+
 ## 下一步
 
 - [快速上手](./quick-start.md)：OpenWrt 快速配置指南

@@ -6,6 +6,7 @@ import {
   buildMediaDownloadFilename,
   formatMediaDownloadTimestamp,
   getChannelLiveMediaUrl,
+  getProgramDownloadLink,
   getProgramMediaUrl,
   sanitizeMediaDownloadFilename,
   stripPlaylistUrlLabel,
@@ -85,6 +86,12 @@ describe("sanitizeMediaDownloadFilename", () => {
     expect(sanitizeMediaDownloadFilename("news:live*.ts")).toBe("news_live_.ts");
     expect(sanitizeMediaDownloadFilename("foo/bar\\baz:qux")).toBe("foo_bar_baz_qux.ts");
     expect(sanitizeMediaDownloadFilename("   ")).toBe("download.ts");
+  });
+
+  it("forces a requested extension such as .mp4", () => {
+    expect(sanitizeMediaDownloadFilename("CCTV-1 / 高清", ".mp4")).toBe("CCTV-1 _ 高清.mp4");
+    expect(sanitizeMediaDownloadFilename("news.ts", ".mp4")).toBe("news.ts.mp4");
+    expect(sanitizeMediaDownloadFilename("news.MP4", ".mp4")).toBe("news.MP4");
   });
 });
 
@@ -204,6 +211,49 @@ describe("getProgramMediaUrl", () => {
         { start: new Date("2026-09-02T09:00:00.000Z"), end: new Date("2026-09-02T10:00:00.000Z") },
         0,
         NOW,
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("getProgramDownloadLink", () => {
+  it("builds an MP4 download request for the programme window", () => {
+    const start = new Date("2026-09-02T10:00:00.000Z");
+    const end = new Date("2026-09-02T12:00:00.000Z");
+    const ch = channel();
+    const link = getProgramDownloadLink(ch, { start, end, title: "Morning News" }, 0, NOW, "http://127.0.0.1:8080/");
+
+    expect(link).not.toBeNull();
+    expect(link?.filename).toBe(
+      buildMediaDownloadFilename({
+        channelName: "Catchup Channel",
+        programTitle: "Morning News",
+        start,
+        end,
+        extension: ".mp4",
+      }),
+    );
+
+    const parsed = new URL(link?.url ?? "");
+    expect(parsed.pathname).toBe("/download.mp4");
+    expect(parsed.searchParams.get("url")).toBe(
+      "/Test/Catchup%20Channel/catchup?playseek=20260902100000-20260902120000",
+    );
+    expect(parsed.searchParams.get("duration")).toBe("7200");
+    expect(parsed.searchParams.get("filename")).toBe(link?.filename);
+  });
+
+  it("returns null when the channel has no catchup source", () => {
+    const liveOnly = channel({
+      sources: [{ url: "/Test/Live Only" }],
+    });
+    expect(
+      getProgramDownloadLink(
+        liveOnly,
+        { start: new Date("2026-09-02T09:00:00.000Z"), end: new Date("2026-09-02T10:00:00.000Z") },
+        0,
+        NOW,
+        "http://127.0.0.1:8080/",
       ),
     ).toBeNull();
   });

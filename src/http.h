@@ -50,6 +50,7 @@ typedef struct {
   char x_forwarded_host[256];
   char x_forwarded_proto[16];
   int x_request_snapshot;
+  int x_r2h_download;
   char cookie[HTTP_COOKIE_BUFFER_SIZE];     /* Cookie header value for r2h-token extraction */
   char access_control_request_method[64];   /* CORS preflight method */
   char access_control_request_headers[512]; /* CORS preflight headers */
@@ -130,6 +131,15 @@ char *http_url_encode(const char *str);
  * @return 0 on success, -1 if input is empty after sanitizing or buffers are invalid
  */
 int http_sanitize_download_filename(const char *input, char *output, size_t output_size);
+
+/**
+ * Sanitize a download filename and force the given extension (for example
+ * ".mp4").  The extension must start with a dot.
+ *
+ * @return 0 on success, -1 on invalid input or buffers
+ */
+int http_sanitize_download_filename_with_suffix(const char *input, char *output, size_t output_size,
+                                                const char *suffix);
 
 /**
  * Build a Content-Disposition header line including the trailing CRLF.

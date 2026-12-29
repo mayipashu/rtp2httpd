@@ -1,6 +1,7 @@
 export type RuntimeConfig = {
   appPathPrefix?: string;
   logLevel?: number;
+  downloadAvailable?: boolean;
 };
 
 function getRuntimeConfig(): RuntimeConfig {
@@ -17,4 +18,8 @@ export function getAppPathPrefix(): string {
 export function getRuntimeLogLevel(): number | undefined {
   const value = getRuntimeConfig().logLevel;
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function isDownloadAvailable(): boolean {
+  return getRuntimeConfig().downloadAvailable === true;
 }

@@ -25,7 +25,7 @@ import { loadEPG } from "../lib/epg-loader";
 import { type EPGChannelDescriptor, type EPGData, getAllChannelPrograms, getEPGChannelId } from "../lib/epg-parser";
 import type { Locale } from "../lib/locale";
 import { buildCatchupSegments, clampCatchupStartTime, parseM3U } from "../lib/m3u-parser";
-import { getChannelLiveMediaUrl, getProgramMediaUrl } from "../lib/media-direct-link";
+import { getChannelLiveMediaUrl, getProgramDownloadLink, getProgramMediaUrl } from "../lib/media-direct-link";
 import { isLGWebOS } from "../lib/platform";
 import { findDeepLinkChannel, syncChannelDeepLink } from "../lib/player-deep-link";
 import {
@@ -42,6 +42,7 @@ import {
   saveSeamlessSwitch,
   saveSidebarVisible,
 } from "../lib/player-storage";
+import { isDownloadAvailable } from "../lib/runtime-config";
 import { buildAppPath } from "../lib/url";
 import { getPlaybackBackendKind, type PlayerSegment } from "../playback-engine";
 import { mseToWallClock, NEAR_LIVE_EDGE_MS } from "../playback-engine/timeline/wall-clock";
@@ -93,6 +94,7 @@ function PlayerPage() {
   const supportsMSEVideoProcessing = playbackBackendKind === "mse";
   const supportsSeamlessSwitch = !isLGWebOS();
   const supportsDocumentPictureInPicture = isDocumentPictureInPictureSupported();
+  const downloadAvailable = isDownloadAvailable();
   const { locale, setLocale } = useLocale("rtp2httpd-player-locale");
   const { theme, setTheme } = useTheme("rtp2httpd-player-theme");
   const { appearance, setAppearance } = usePlayerAppearance();
@@ -292,6 +294,34 @@ function PlayerPage() {
       void copyMediaLink(getProgramMediaUrl(currentChannel, program, activeSourceIndex));
     },
     [activeSourceIndex, copyMediaLink, currentChannel],
+  );
+
+  const handleProgramDownload = useCallback(
+    (program: EPGProgram) => {
+      if (!currentChannel) {
+        showToast(t("downloadUnavailable"), "error");
+        return;
+      }
+      if (!downloadAvailable) {
+        showToast(t("downloadUnavailableNoFfmpeg"), "error");
+        return;
+      }
+      const link = getProgramDownloadLink(currentChannel, program, activeSourceIndex);
+      if (!link) {
+        showToast(t("downloadUnavailable"), "error");
+        return;
+      }
+
+      // Navigate to the download URL instead of POSTing a form: Android
+      // WebView-based browsers invoke DownloadListener and re-fetch the
+      // attachment URL with GET, so the parameters must be in the URL.  All
+      // request parameters (url/duration/filename/token) are carried in the
+      // query string built by getProgramDownloadLink.
+      window.location.assign(link.url);
+
+      showToast(t("downloadStarted"));
+    },
+    [activeSourceIndex, currentChannel, downloadAvailable, showToast, t],
   );
 
   const handleSourceChange = useCallback(
@@ -698,6 +728,7 @@ function PlayerPage() {
                   epgData={epgData}
                   onProgramSelect={handleProgramSelect}
                   onCopyMediaLink={handleProgramCopyLink}
+                  onDownloadProgram={handleProgramDownload}
                   locale={locale}
                   supportsCatchup={!!currentChannel?.sources.some((s) => s.catchup && s.catchupSource)}
                   currentPlayingProgram={currentVideoProgram}

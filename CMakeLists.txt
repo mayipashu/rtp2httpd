@@ -56,6 +56,9 @@ set(COMMON_SOURCES
   src/http_proxy_rewrite.c
   src/stun.c
   src/snapshot.c
+  src/download.c
+  src/download_mp4.c
+  src/download_av.c
   src/timezone.c
   src/status.c
   src/connection.c
@@ -155,6 +158,30 @@ endif()
 find_package(Threads REQUIRED)
 # Math functions require libm on some Unix platforms; macOS maps it to libSystem.
 target_link_libraries(rtp2httpd PRIVATE Threads::Threads m)
+
+# ── Built-in FFmpeg downloader ──────────────────────────────────────
+option(ENABLE_FFMPEG "Link FFmpeg libraries for replay MP4 downloads" OFF)
+set(FFMPEG_ROOT "" CACHE PATH "Prefix containing FFmpeg headers and static libraries")
+
+if(ENABLE_FFMPEG)
+  find_path(FFMPEG_INCLUDE_DIR libavformat/avformat.h HINTS ${FFMPEG_ROOT}/include)
+  find_library(FFMPEG_AVFORMAT_LIB NAMES avformat HINTS ${FFMPEG_ROOT}/lib)
+  find_library(FFMPEG_AVCODEC_LIB NAMES avcodec HINTS ${FFMPEG_ROOT}/lib)
+  find_library(FFMPEG_SWRESAMPLE_LIB NAMES swresample HINTS ${FFMPEG_ROOT}/lib)
+  find_library(FFMPEG_AVUTIL_LIB NAMES avutil HINTS ${FFMPEG_ROOT}/lib)
+  if(NOT FFMPEG_INCLUDE_DIR OR NOT FFMPEG_AVFORMAT_LIB OR NOT FFMPEG_AVCODEC_LIB
+      OR NOT FFMPEG_SWRESAMPLE_LIB OR NOT FFMPEG_AVUTIL_LIB)
+    message(FATAL_ERROR "ENABLE_FFMPEG requested but FFmpeg libraries were not found")
+  endif()
+  target_include_directories(rtp2httpd PRIVATE ${FFMPEG_INCLUDE_DIR})
+  target_compile_definitions(rtp2httpd PRIVATE ENABLE_FFMPEG=1)
+  target_link_libraries(rtp2httpd PRIVATE
+    -Wl,--start-group
+    ${FFMPEG_AVFORMAT_LIB} ${FFMPEG_AVCODEC_LIB} ${FFMPEG_SWRESAMPLE_LIB} ${FFMPEG_AVUTIL_LIB}
+    -Wl,--end-group
+  )
+  target_link_libraries(rtp2httpd PRIVATE m)
+endif()
 
 if(PLATFORM_LINUX)
   # rt library for clock_gettime (not needed on macOS)

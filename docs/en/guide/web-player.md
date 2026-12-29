@@ -54,6 +54,19 @@ Multicast and RTSP links also include an `r2h-filename` query parameter. Its val
 > [!NOTE]
 > An on-air program with no catch-up source copies the live URL. A program that has not started and has no catch-up source cannot be copied.
 
+## Download Replays (MP4)
+
+Programs in the guide that have already aired and whose channel has `catchup-source` configured show a download button on the right. Clicking it makes rtp2httpd request the catch-up stream for the program's start and end times, remux the MPEG-TS into MP4 with FFmpeg, and send it to the browser to save.
+
+- The video stream is copied without re-encoding; audio is transcoded to AAC for broader player compatibility.
+- The output is a standard MP4 with a complete `moov` index at the end, so the player shows the duration and can seek after the download completes.
+- The filename combines the channel name, source label, program title, and time range, with an `.mp4` suffix.
+- By default an external FFmpeg is used (the path can be set with `ffmpeg-path`). When rtp2httpd is built with `-DENABLE_FFMPEG=ON` and static FFmpeg libraries, downloads use the built-in FFmpeg and no separate ffmpeg executable is needed; `ffmpeg-path` is then ignored. If neither is available, the page reports that MP4 generation is disabled instead of offering the download.
+- The browser downloads through a GET URL carrying all parameters, which works with Android WebView download managers.
+
+> [!NOTE]
+> A download occupies one client connection, and FFmpeg opens a second connection to the local rtp2httpd to fetch the catch-up stream. Make sure `maxclients` is at least 2.
+
 ## PWA Support and Add to Home Screen
 
 The built-in web player supports PWA (Progressive Web App). You can add the player page to your device's home screen (including phones, tablets, computers, and LG webOS smart TVs) and launch it like a native app for a full-screen, immersive viewing experience.
